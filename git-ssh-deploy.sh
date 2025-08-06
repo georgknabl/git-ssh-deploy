@@ -810,7 +810,7 @@ function deploy() {
         echo "Executing post-deploy command."
         execute_remote_command "$env_name" "$post_deploy_command" --output
         if [[ $? -ne 0 ]]; then
-            echo "Error: Pre-deploy command failed. Aborting."
+            echo "Error: Post-deploy command failed. Aborting."
             exit 1
         fi
         echo "Post-deploy command completed."
