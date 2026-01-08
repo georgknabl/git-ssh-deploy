@@ -60,37 +60,35 @@ function abort_if_remote_commit_not_found_locally() {
 
 # $1: syncroot
 # other args: file paths
+# Output: newline-delimited list of filtered files (to preserve spaces in filenames)
 function filter_by_syncroot() {
     local syncroot="$1"
     shift            # shift off the first argument
     local filelist=("$@")
-    local result=()
 
     # If syncroot is empty, do nothing special
     if [[ -z "$syncroot" ]]; then
-        echo "${filelist[@]}"
+        printf '%s\n' "${filelist[@]}"
         return
     fi
 
     for file in "${filelist[@]}"; do
         # Keep only files that begin with syncroot
         if [[ "$file" == "$syncroot"* ]]; then
-            result+=("$file")
+            printf '%s\n' "$file"
         fi
     done
-
-    echo "${result[@]}"
 }
 
 # $1: syncroot
 # $2: exclude_list
 # other args: file paths
+# Output: newline-delimited list of filtered files (to preserve spaces in filenames)
 function filter_excludes() {
     local syncroot="$1"
     local exclude_list="$2"
     shift 2
     local filelist=("$@")
-    local result=()
 
     local dir=""
     if [[ -n "$syncroot" ]]; then
@@ -99,7 +97,7 @@ function filter_excludes() {
 
     # If exclude_list is empty, we can just return filelist untouched
     if [[ -z "$exclude_list" ]]; then
-        echo "${filelist[@]}"
+        printf '%s\n' "${filelist[@]}"
         return
     fi
 
@@ -131,26 +129,26 @@ function filter_excludes() {
             fi
         done
         if [[ "$keep" == true ]]; then
-            result+=("$file")
+            printf '%s\n' "$file"
         fi
     done
-
-    echo "${result[@]}"
 }
 
 # $1: syncroot
 # $2: includes_list
 # other args: file paths
+# Output: newline-delimited list of files (to preserve spaces in filenames)
 function apply_includes() {
     local syncroot="$1"
     local includes_list="$2"
     shift 2
     local filelist=("$@")
-    local result=("${filelist[@]}")  # Start with existing list
 
-    # If includes_list is empty, return as is
+    # Output existing files first
+    printf '%s\n' "${filelist[@]}"
+
+    # If includes_list is empty, we're done
     if [[ -z "$includes_list" ]]; then
-        echo "${result[@]}"
         return
     fi
 
@@ -164,46 +162,38 @@ function apply_includes() {
         local include_path="${dir}${include_entry}"
         if [[ -d "$include_path" ]]; then
             # Add all files under this directory
-            while IFS= read -r found_file; do
-                result+=("$found_file")
-            done < <(find "$include_path" -type f)
+            find "$include_path" -type f -print
         elif [[ -f "$include_path" ]]; then
             # Add single file
-            result+=("$include_path")
+            printf '%s\n' "$include_path"
 #        else
 #            # Possibly user provided a path that doesn't exist locally,
 #            # or is a pattern, etc.
 #            :
         fi
     done
-
-    echo "${result[@]}"
 }
 
 # $@: list of file paths
+# Output: newline-delimited list of files (to preserve spaces in filenames)
 function deduplicate_and_filter() {
     local inputfiles=("$@")
 
-    # Deduplicate by sorting + unique
-    local unique=($(printf "%s\n" "${inputfiles[@]}" | sort -u))
-
-    local filtered=()
-    for file in "${unique[@]}"; do
+    # Deduplicate by sorting + unique, then filter dangerous paths
+    printf "%s\n" "${inputfiles[@]}" | sort -u | while IFS= read -r file; do
         # Filter out dangerous paths: ../
-        if [[ "$file" =~ (^|/)\.\./ ]]; then
-            continue
+        if [[ ! "$file" =~ (^|/)\.\./ ]]; then
+            printf '%s\n' "$file"
         fi
-        filtered+=("$file")
     done
-
-    echo "${filtered[@]}"
 }
 
 # $1: environment name
 # $2: remote_commit_id
-# ECHOES: two arrays, separated by '|':
-#         1) files_to_upload
-#         2) files_to_remove
+# ECHOES: newline-delimited lists separated by '---SEPARATOR---':
+#         1) files_to_upload (one per line)
+#         2) files_to_remove (one per line)
+# This format preserves spaces in filenames
 function get_file_paths_list_to_push_or_delete() {
     local env_name="$1"
     local remote_commit_id="$2"
@@ -256,27 +246,61 @@ function get_file_paths_list_to_push_or_delete() {
 
     # Filter by syncroot
     if [[ -n "$syncroot" ]]; then
-        changed_files=($(filter_by_syncroot "$syncroot" "${changed_files[@]}"))
-        deleted_files=($(filter_by_syncroot "$syncroot" "${deleted_files[@]}"))
+        local tmp=()
+        while IFS= read -r line; do
+            [[ -n "$line" ]] && tmp+=("$line")
+        done < <(filter_by_syncroot "$syncroot" "${changed_files[@]}")
+        changed_files=("${tmp[@]}")
+
+        tmp=()
+        while IFS= read -r line; do
+            [[ -n "$line" ]] && tmp+=("$line")
+        done < <(filter_by_syncroot "$syncroot" "${deleted_files[@]}")
+        deleted_files=("${tmp[@]}")
     fi
 
     # Excludes
     if [[ -n "$excluded_paths_raw" ]]; then
-        changed_files=($(filter_excludes "$syncroot" "$excluded_paths_raw" "${changed_files[@]}"))
-        deleted_files=($(filter_excludes "$syncroot" "$excluded_paths_raw" "${deleted_files[@]}"))
+        local tmp=()
+        while IFS= read -r line; do
+            [[ -n "$line" ]] && tmp+=("$line")
+        done < <(filter_excludes "$syncroot" "$excluded_paths_raw" "${changed_files[@]}")
+        changed_files=("${tmp[@]}")
+
+        tmp=()
+        while IFS= read -r line; do
+            [[ -n "$line" ]] && tmp+=("$line")
+        done < <(filter_excludes "$syncroot" "$excluded_paths_raw" "${deleted_files[@]}")
+        deleted_files=("${tmp[@]}")
     fi
 
     # Includes
     if [[ -n "$included_paths_raw" ]]; then
-        changed_files=($(apply_includes "$syncroot" "$included_paths_raw" "${changed_files[@]}"))
+        local tmp=()
+        while IFS= read -r line; do
+            [[ -n "$line" ]] && tmp+=("$line")
+        done < <(apply_includes "$syncroot" "$included_paths_raw" "${changed_files[@]}")
+        changed_files=("${tmp[@]}")
     fi
 
     # Remove duplicates, filter for dangerous paths, etc.
-    changed_files=($(deduplicate_and_filter "${changed_files[@]}"))
-    deleted_files=($(deduplicate_and_filter "${deleted_files[@]}"))
+    local tmp=()
+    while IFS= read -r line; do
+        [[ -n "$line" ]] && tmp+=("$line")
+    done < <(deduplicate_and_filter "${changed_files[@]}")
+    changed_files=("${tmp[@]}")
 
-    # Return them as a single string: changed|deleted
-    echo "${changed_files[*]}|${deleted_files[*]}"
+    tmp=()
+    while IFS= read -r line; do
+        [[ -n "$line" ]] && tmp+=("$line")
+    done < <(deduplicate_and_filter "${deleted_files[@]}")
+    deleted_files=("${tmp[@]}")
+
+    # Return them as newline-delimited lists separated by a special marker
+    # Format: <changed files, one per line>\n---SEPARATOR---\n<deleted files, one per line>
+    printf '%s\n' "${changed_files[@]}"
+    echo "---SEPARATOR---"
+    printf '%s\n' "${deleted_files[@]}"
 }
 
 # $1: environment name
@@ -526,15 +550,20 @@ function status() {
         diffs=$(get_file_paths_list_to_push_or_delete "$env_name")
     fi
 
-    # Parse them (split on '|')
-    local changed_part=()
-    local deleted_part=()
+    # Parse them (split on separator, using newlines to preserve spaces in filenames)
     local files_to_upload=()
     local files_to_remove=()
     if [[ -n "$diffs" ]]; then
-        IFS='|' read -r changed_part deleted_part <<< "$diffs"
-        IFS=' ' read -r -a files_to_upload <<< "$changed_part"
-        IFS=' ' read -r -a files_to_remove <<< "$deleted_part"
+        local in_deleted=false
+        while IFS= read -r line; do
+            if [[ "$line" == "---SEPARATOR---" ]]; then
+                in_deleted=true
+            elif [[ "$in_deleted" == true ]]; then
+                [[ -n "$line" ]] && files_to_remove+=("$line")
+            else
+                [[ -n "$line" ]] && files_to_upload+=("$line")
+            fi
+        done <<< "$diffs"
     fi
 
     local local_path=$pwd
@@ -672,15 +701,20 @@ function deploy() {
     local diffs
     diffs=$(get_file_paths_list_to_push_or_delete "$env_name" "$remote_commit_id")
 
-    # Parse them (split on '|')
-    local changed_part=()
-    local deleted_part=()
+    # Parse them (split on separator, using newlines to preserve spaces in filenames)
     local files_to_upload=()
     local files_to_remove=()
     if [[ -n "$diffs" ]]; then
-        IFS='|' read -r changed_part deleted_part <<< "$diffs"
-        IFS=' ' read -r -a files_to_upload <<< "$changed_part"
-        IFS=' ' read -r -a files_to_remove <<< "$deleted_part"
+        local in_deleted=false
+        while IFS= read -r line; do
+            if [[ "$line" == "---SEPARATOR---" ]]; then
+                in_deleted=true
+            elif [[ "$in_deleted" == true ]]; then
+                [[ -n "$line" ]] && files_to_remove+=("$line")
+            else
+                [[ -n "$line" ]] && files_to_upload+=("$line")
+            fi
+        done <<< "$diffs"
     fi
 
     # If we have nothing to upload or remove, exit early
